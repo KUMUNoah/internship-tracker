@@ -1,0 +1,14 @@
+{
+  "greenhouse": [
+    "stripe", "databricks", "anthropic", "figma", "robinhood", "scaleai",
+    "airbnb", "discord", "cloudflare", "datadog", "pinterest", "lyft",
+    "dropbox", "instacart", "coinbase", "reddit", "asana", "roblox",
+    "samsara", "affirm", "brex", "gitlab", "mongodb", "waymo", "nuro"
+  ],
+  "lever": [
+    "palantir", "spotify", "zoox"
+  ],
+  "ashby": [
+    "openai", "notion", "ramp", "linear", "perplexity", "cohere", "vercel"
+  ]
+}
