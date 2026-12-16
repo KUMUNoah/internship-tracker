@@ -20,7 +20,7 @@ from pathlib import Path
 from . import storage
 from .filters import is_internship, matches_location
 from .models import Posting
-from .sources import fetch_board
+from .sources import fetch_board, fetch_details
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -30,23 +30,40 @@ def load_companies(path: Path) -> list[tuple[str, str]]:
     return [(src, co) for src, cos in cfg.items() for co in cos]
 
 
-def collect(boards: list[tuple[str, str]], workers: int = 8) -> tuple[list[Posting], dict]:
-    """Fetch all boards in parallel. Returns (internship postings, per-board stats)."""
+def _fetch_matching(src: str, co: str, locations: list[str]) -> tuple[int, list[Posting]]:
+    """Runs inside a worker thread: fetch one board, filter, then fetch details for the keepers.
+
+    Filtering here (not in the main thread) means the full board list is dropped as soon
+    as this returns, and descriptions are only downloaded for postings we keep.
+    """
+    postings = fetch_board(src, co)
+    keep = [p for p in postings if is_internship(p) and matches_location(p, locations)]
+    for p in keep:
+        try:
+            fetch_details(p)
+        except Exception:  # a missing description shouldn't drop the posting
+            pass
+    return len(postings), keep
+
+
+def collect(boards: list[tuple[str, str]], workers: int = 8,
+            locations: list[str] | None = None) -> tuple[list[Posting], dict]:
+    """Fetch all boards in parallel. Returns (matching internship postings, per-board stats)."""
+    locations = locations or []
     interns: list[Posting] = []
     stats: dict[str, dict] = {}
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(fetch_board, src, co): (src, co) for src, co in boards}
+        futures = {pool.submit(_fetch_matching, src, co, locations): (src, co) for src, co in boards}
         for fut in as_completed(futures):
             src, co = futures[fut]
             name = f"{src}:{co}"
             try:
-                postings = fut.result()
+                total, found = fut.result()
             except Exception as e:  # one bad board shouldn't sink the run
                 stats[name] = {"error": f"{type(e).__name__}: {e}"}
                 continue
-            found = [p for p in postings if is_internship(p)]
             interns.extend(found)
-            stats[name] = {"total": len(postings), "internships": len(found)}
+            stats[name] = {"total": total, "internships": len(found)}
     return interns, stats
 
 
@@ -62,8 +79,7 @@ def main(argv: list[str] | None = None) -> int:
 
     boards = load_companies(args.companies)
     t0 = time.time()
-    interns, stats = collect(boards)
-    interns = [p for p in interns if matches_location(p, args.location)]
+    interns, stats = collect(boards, locations=args.location)
 
     if args.store == "dynamo":
         from . import storage_dynamo

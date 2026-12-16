@@ -42,7 +42,13 @@ def html_to_text(raw: str) -> str:
 # ---------------------------------------------------------------- Greenhouse
 
 def greenhouse_url(company: str) -> str:
-    return f"https://boards-api.greenhouse.io/v1/boards/{company}/jobs?content=true"
+    # No ?content=true: the board listing is titles/locations only (much smaller).
+    # Descriptions are fetched per job, only for postings that pass the filters.
+    return f"https://boards-api.greenhouse.io/v1/boards/{company}/jobs"
+
+
+def greenhouse_job_url(company: str, job_id: str) -> str:
+    return f"https://boards-api.greenhouse.io/v1/boards/{company}/jobs/{job_id}"
 
 
 def parse_greenhouse(company: str, data: dict) -> list[Posting]:
@@ -135,3 +141,13 @@ SOURCES = {
 def fetch_board(source: str, company: str) -> list[Posting]:
     url_fn, parse_fn = SOURCES[source]
     return parse_fn(company, _get_json(url_fn(company)))
+
+
+def fetch_details(p: Posting) -> None:
+    """Fill in the description for a posting whose board listing didn't include one.
+
+    Only Greenhouse needs this; Lever and Ashby listings already carry descriptions.
+    """
+    if p.source == "greenhouse" and not p.description:
+        job = _get_json(greenhouse_job_url(p.company, p.job_id))
+        p.description = html_to_text(job.get("content", ""))
