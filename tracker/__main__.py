@@ -46,7 +46,7 @@ def _fetch_matching(src: str, co: str, locations: list[str]) -> tuple[int, list[
     return len(postings), keep
 
 
-def collect(boards: list[tuple[str, str]], workers: int = 8,
+def collect(boards: list[tuple[str, str]], workers: int = 32,
             locations: list[str] | None = None) -> tuple[list[Posting], dict]:
     """Fetch all boards in parallel. Returns (matching internship postings, per-board stats)."""
     locations = locations or []
@@ -75,11 +75,19 @@ def main(argv: list[str] | None = None) -> int:
                     help='Keep only these locations (repeatable). "california" expands to CA cities.')
     ap.add_argument("--store", choices=["local", "dynamo"], default="local",
                     help="Where to save postings: local JSON files or DynamoDB.")
+    ap.add_argument("--discover", action="store_true",
+                    help="Also poll every board found in the SimplifyJobs internship list.")
+    ap.add_argument("--workers", type=int, default=32,
+                    help="Boards fetched in parallel (the work is network-bound).")
     args = ap.parse_args(argv)
 
-    boards = load_companies(args.companies)
     t0 = time.time()
-    interns, stats = collect(boards, locations=args.location)
+    boards = load_companies(args.companies)
+    if args.discover:
+        from .discovery import discover_boards, merge_boards
+        boards = merge_boards(boards, discover_boards())
+        print(f"Discovered {len(boards)} boards in {time.time() - t0:.1f}s")
+    interns, stats = collect(boards, workers=args.workers, locations=args.location)
 
     if args.store == "dynamo":
         from . import storage_dynamo
@@ -100,8 +108,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  NEW  {p.company:<12} {p.title[:60]:<60}  {p.location[:40]}")
     if len(new) > 40:
         print(f"  ... and {len(new) - 40} more (see data/internships.csv)")
-    for name, err in sorted(errors.items()):
+    # With hundreds of discovered boards, some will be dead (404); summarize instead of flooding.
+    for name, err in sorted(errors.items())[:15]:
         print(f"  ! {name}: {err}", file=sys.stderr)
+    if len(errors) > 15:
+        print(f"  ! ... and {len(errors) - 15} more board errors", file=sys.stderr)
     return 0
 
 

@@ -10,20 +10,56 @@ from __future__ import annotations
 
 import html
 import json
+import random
 import re
+import threading
+import time
+import urllib.error
 import urllib.request
+from collections import defaultdict
 from datetime import datetime, timezone
+from urllib.parse import quote, urlparse
 
 from .models import Posting
 
 USER_AGENT = "internship-tracker/0.1"
 TIMEOUT_S = 20
 
+# Politeness: at most this many requests in flight to any one host (e.g. Greenhouse),
+# however many worker threads there are. Without it, ~1,000 boards from one AWS IP
+# trip Greenhouse's rate limit (HTTP 429).
+PER_HOST_LIMIT = 8
+_host_slots: defaultdict[str, threading.BoundedSemaphore] = defaultdict(
+    lambda: threading.BoundedSemaphore(PER_HOST_LIMIT))
+_host_slots_lock = threading.Lock()
 
-def _get_json(url: str):
+RETRY_STATUS = {429, 502, 503, 504}   # temporary: worth retrying. 404 is permanent: don't.
+MAX_ATTEMPTS = 5
+
+
+def _slot(url: str) -> threading.BoundedSemaphore:
+    with _host_slots_lock:   # defaultdict creation isn't atomic across threads
+        return _host_slots[urlparse(url).hostname or ""]
+
+
+def _backoff_seconds(attempt: int, retry_after: str | None) -> float:
+    """Honor the server's Retry-After if it gives seconds; else exponential backoff + jitter."""
+    if retry_after and retry_after.strip().isdigit():
+        return min(float(retry_after), 30.0)
+    return min(2 ** attempt, 16) + random.uniform(0, 1)   # 1-2s, 2-3s, 4-5s, 8-9s
+
+
+def _get_json(url: str, timeout: float = TIMEOUT_S):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
-        return json.load(resp)
+    for attempt in range(MAX_ATTEMPTS):
+        try:
+            with _slot(url):   # the slot is held only during the request, not while sleeping
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    return json.load(resp)
+        except urllib.error.HTTPError as e:
+            if e.code not in RETRY_STATUS or attempt == MAX_ATTEMPTS - 1:
+                raise
+            time.sleep(_backoff_seconds(attempt, e.headers.get("Retry-After")))
 
 
 _TAG = re.compile(r"<[^>]+>")
@@ -44,11 +80,11 @@ def html_to_text(raw: str) -> str:
 def greenhouse_url(company: str) -> str:
     # No ?content=true: the board listing is titles/locations only (much smaller).
     # Descriptions are fetched per job, only for postings that pass the filters.
-    return f"https://boards-api.greenhouse.io/v1/boards/{company}/jobs"
+    return f"https://boards-api.greenhouse.io/v1/boards/{quote(company, safe='')}/jobs"
 
 
 def greenhouse_job_url(company: str, job_id: str) -> str:
-    return f"https://boards-api.greenhouse.io/v1/boards/{company}/jobs/{job_id}"
+    return f"https://boards-api.greenhouse.io/v1/boards/{quote(company, safe='')}/jobs/{job_id}"
 
 
 def parse_greenhouse(company: str, data: dict) -> list[Posting]:
@@ -72,7 +108,7 @@ def parse_greenhouse(company: str, data: dict) -> list[Posting]:
 # --------------------------------------------------------------------- Lever
 
 def lever_url(company: str) -> str:
-    return f"https://api.lever.co/v0/postings/{company}?mode=json"
+    return f"https://api.lever.co/v0/postings/{quote(company, safe='')}?mode=json"
 
 
 def parse_lever(company: str, data: list) -> list[Posting]:
@@ -103,7 +139,7 @@ def parse_lever(company: str, data: list) -> list[Posting]:
 # --------------------------------------------------------------------- Ashby
 
 def ashby_url(company: str) -> str:
-    return f"https://api.ashbyhq.com/posting-api/job-board/{company}"
+    return f"https://api.ashbyhq.com/posting-api/job-board/{quote(company, safe='')}"
 
 
 def parse_ashby(company: str, data: dict) -> list[Posting]:

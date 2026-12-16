@@ -7,10 +7,16 @@ import re
 from .models import Posting
 
 # \b keeps "Internal Tools" and "International" from matching.
-_INTERN = re.compile(r"\b(intern|interns|internship|internships|co-?op)\b", re.I)
+# "Student worker" covers part-time student roles (e.g. Zoox) that never say "intern".
+_INTERN = re.compile(
+    r"\b(intern|interns|internship|internships|co-?op|student workers?)\b", re.I)
 
 # Roles that say "intern" but aren't what we want.
-_EXCLUDE = re.compile(r"\b(phd|doctoral|postdoc|mba|law|legal intern)\b", re.I)
+_EXCLUDE = re.compile(r"\b(postdoc|mba|law|legal intern)\b", re.I)
+
+# PhD roles are excluded only when they're PhD-only: "BS/MS/PhD" still lists bachelor's.
+_PHD = re.compile(r"\b(phd|doctoral)\b", re.I)
+_UNDERGRAD = re.compile(r"\b(bs|ba|bachelors?|bachelor's|undergrad|undergraduate)\b|\bb\.s\.", re.I)
 
 CALIFORNIA_HINTS = (
     "california", ", ca", " ca,", "san francisco", "sf bay", "bay area", "los angeles",
@@ -25,7 +31,9 @@ def is_internship(p: Posting, include_phd: bool = False) -> bool:
     looks_intern = bool(_INTERN.search(p.title)) or commitment == "intern"
     if not looks_intern:
         return False
-    if not include_phd and _EXCLUDE.search(p.title):
+    if _EXCLUDE.search(p.title):
+        return False
+    if not include_phd and _PHD.search(p.title) and not _UNDERGRAD.search(p.title):
         return False
     return True
 

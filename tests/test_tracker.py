@@ -26,6 +26,23 @@ def test_phd_excluded_by_default():
     assert is_internship(P("PhD Research Intern"), include_phd=True)
 
 
+def test_phd_listed_with_bachelors_kept():
+    assert is_internship(P("2027 Summer Intern, BS/MS/PhD, Software Engineer, Eval Data Infra"))
+    assert is_internship(P("Research Intern (Bachelor's, Master's or PhD)"))
+    assert not is_internship(P("2027 Summer Intern, PhD, Data Science"))
+    assert not is_internship(P("2027 Summer Intern, MS/PhD, Semantics"))
+
+
+def test_student_worker_counts():
+    assert is_internship(P("Contract Student Worker - Software Engineer (20/hrs week)"))
+    assert is_internship(P("Student Workers, Data"))
+
+
+def test_mba_and_legal_always_excluded():
+    assert not is_internship(P("Investment Analyst MBA Intern"), include_phd=True)
+    assert not is_internship(P("Legal Intern, Privacy"))
+
+
 def test_commitment_field_counts():
     assert is_internship(P("Software Engineer", commitment="Intern"))
 
@@ -85,3 +102,75 @@ def test_merge_tracks_new_and_keeps_first_seen(tmp_path):
     path = tmp_path / "db.json"
     storage.save(path, store)
     assert storage.load(path).keys() == store.keys()
+
+
+# ---------------------------------------------------------------- discovery
+
+from tracker.discovery import board_from_url, boards_from_listings, merge_boards
+
+
+def test_board_from_url_formats():
+    assert board_from_url("https://job-boards.greenhouse.io/stripe/jobs/123") == ("greenhouse", "stripe")
+    assert board_from_url("https://boards.greenhouse.io/airbnb/jobs/9") == ("greenhouse", "airbnb")
+    assert board_from_url(
+        "https://boards.greenhouse.io/embed/job_app?for=gemini&token=7875125") == ("greenhouse", "gemini")
+    assert board_from_url("https://jobs.lever.co/CesiumAstro/abc/apply") == ("lever", "CesiumAstro")
+    assert board_from_url("https://jobs.ashbyhq.com/openai/def/application?embed=true") == ("ashby", "openai")
+
+
+def test_board_from_url_rejects_unusable():
+    assert board_from_url("https://boards.greenhouse.io/embed/job_app?token=7713841003") is None
+    assert board_from_url("https://job-boards.eu.greenhouse.io/acme/jobs/1") is None  # EU API differs
+    assert board_from_url("https://nvidia.wd5.myworkdayjobs.com/x") is None
+    assert board_from_url("not a url") is None
+
+
+def test_boards_deduped_case_insensitively():
+    listings = [{"url": "https://jobs.ashbyhq.com/Etched/1"}, {"url": "https://jobs.ashbyhq.com/etched/2"},
+                {"url": "https://jobs.lever.co/tri/3"}, {}]
+    assert boards_from_listings(listings) == [("ashby", "Etched"), ("lever", "tri")]
+    assert merge_boards([("lever", "tri")], [("lever", "TRI"), ("ashby", "x")]) == [
+        ("lever", "tri"), ("ashby", "x")]
+
+
+# ---------------------------------------------------------------- retries
+
+import io
+import urllib.error
+
+from tracker import sources
+
+
+def test_get_json_retries_429_then_succeeds(monkeypatch):
+    calls = []
+
+    class Resp(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+
+    def fake_urlopen(req, timeout):
+        calls.append(1)
+        if len(calls) < 3:
+            raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {"Retry-After": "0"}, None)
+        return Resp(b'{"ok": true}')
+
+    monkeypatch.setattr(sources.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(sources.time, "sleep", lambda s: None)
+    assert sources._get_json("https://boards-api.greenhouse.io/v1/boards/x/jobs") == {"ok": True}
+    assert len(calls) == 3
+
+
+def test_get_json_does_not_retry_404(monkeypatch):
+    calls = []
+
+    def fake_urlopen(req, timeout):
+        calls.append(1)
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(sources.urllib.request, "urlopen", fake_urlopen)
+    try:
+        sources._get_json("https://api.lever.co/v0/postings/x")
+        assert False, "should raise"
+    except urllib.error.HTTPError as e:
+        assert e.code == 404
+    assert len(calls) == 1
