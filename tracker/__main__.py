@@ -56,6 +56,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--data", type=Path, default=ROOT / "data")
     ap.add_argument("--location", action="append", default=[],
                     help='Keep only these locations (repeatable). "california" expands to CA cities.')
+    ap.add_argument("--store", choices=["local", "dynamo"], default="local",
+                    help="Where to save postings: local JSON files or DynamoDB.")
     args = ap.parse_args(argv)
 
     boards = load_companies(args.companies)
@@ -63,10 +65,15 @@ def main(argv: list[str] | None = None) -> int:
     interns, stats = collect(boards)
     interns = [p for p in interns if matches_location(p, args.location)]
 
-    db_path = args.data / "postings.json"
-    store, new = storage.merge(storage.load(db_path), interns)
-    storage.save(db_path, store)
-    storage.write_csv(args.data / "internships.csv", list(store.values()))
+    if args.store == "dynamo":
+        from . import storage_dynamo
+        new = storage_dynamo.save_postings(interns)
+        store = {p.key: p for p in interns}
+    else:
+        db_path = args.data / "postings.json"
+        store, new = storage.merge(storage.load(db_path), interns)
+        storage.save(db_path, store)
+        storage.write_csv(args.data / "internships.csv", list(store.values()))
 
     errors = {k: v["error"] for k, v in stats.items() if "error" in v}
     scanned = sum(v.get("total", 0) for v in stats.values())
