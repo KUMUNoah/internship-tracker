@@ -95,7 +95,7 @@ def parse_greenhouse(company: str, data: dict) -> list[Posting]:
             source="greenhouse",
             company=company,
             job_id=str(j["id"]),
-            title=j.get("title", "").strip(),
+            title=html.unescape(j.get("title", "")).strip(),
             location=(j.get("location") or {}).get("name", ""),
             url=j.get("absolute_url", ""),
             department=depts[0]["name"] if depts else "",
