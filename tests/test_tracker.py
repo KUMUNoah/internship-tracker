@@ -174,3 +174,10 @@ def test_get_json_does_not_retry_404(monkeypatch):
     except urllib.error.HTTPError as e:
         assert e.code == 404
     assert len(calls) == 1
+
+
+def test_canada_is_not_california():
+    for loc in ["Toronto, Canada", "Toronto, ON, CA", "Remote - Ireland", "Remote, Canada"]:
+        assert not matches_location(P("x", loc), ["california"]), loc
+    for loc in ["San Francisco, CA; Toronto, Canada", "Fremont, CA", "CA, USA", "Remote", "Remote - US"]:
+        assert matches_location(P("x", loc), ["california"]), loc

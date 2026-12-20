@@ -1,0 +1,22 @@
+:root { color-scheme: light dark; --bg:#fbfaf7; --ink:#1d2422; --dim:#5d6865; --line:#dcdfd8; --card:#fff; --accent:#0b6b57;
+  --Applied:#4a6785; --Assessment:#8a6100; --Interview:#0b6b57; --Offer:#2f7a1f; --Rejected:#a03d32; }
+@media (prefers-color-scheme: dark) { :root { --bg:#141918; --ink:#e6eae7; --dim:#9aa6a2; --line:#2d3533; --card:#1b2120; --accent:#5cc4aa;
+  --Applied:#9db9d6; --Assessment:#e0b458; --Interview:#5cc4aa; --Offer:#8fd07c; --Rejected:#ec9488; } }
+* { box-sizing:border-box } [hidden] { display:none !important }
+body { margin:0 auto; max-width:1180px; padding:20px 16px 60px; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui,sans-serif }
+header { display:flex; justify-content:space-between; align-items:center } h1 { font-size:22px; margin:0 }
+button,input,select { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:6px; padding:7px 12px }
+button { cursor:pointer } #signin { background:var(--accent); color:var(--bg); border-color:var(--accent) }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+#gate { margin-top:60px } #error { color:var(--Rejected) } #stats { color:var(--dim); margin:10px 0 24px }
+#funnel { display:grid; grid-template-columns:repeat(5,1fr); margin-top:20px; border:1px solid var(--line); border-radius:8px; background:var(--card) }
+#funnel button { border:0; border-radius:0; background:none; text-align:left; padding:14px 16px; min-width:0 } #funnel button+button { border-left:1px solid var(--line) }
+#funnel b { display:block; font-size:28px; line-height:1.1; font-variant-numeric:tabular-nums }
+nav { display:flex; gap:20px; border-bottom:1px solid var(--line) }
+nav button { border:0; background:none; border-radius:0; padding:8px 0; color:var(--dim); border-bottom:2px solid transparent; margin-bottom:-1px }
+nav button[aria-pressed=true] { color:var(--ink); font-weight:600; border-color:var(--accent) }
+.filters { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:16px 0 } #q { flex:1 1 220px; min-width:0 } #count { color:var(--dim) }
+.scroll { overflow-x:auto } table { width:100%; border-collapse:collapse } th { text-align:left; color:var(--dim); font-weight:500; font-size:13px }
+th,td { padding:9px 12px 9px 0; border-bottom:1px solid var(--line); vertical-align:top } td.date { white-space:nowrap; font-variant-numeric:tabular-nums }
+a { color:var(--accent) } small { color:var(--dim); display:block } td select,td button { padding:4px 8px } td select { font-weight:600 } #more { margin-top:16px }
+@media (max-width:640px) { #funnel button { padding:10px 8px; font-size:12px } #funnel b { font-size:20px } }

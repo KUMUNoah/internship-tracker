@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Internship Tracker</title>
+<link rel="stylesheet" href="style.css">
+<script src="config.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Internship Tracker</h1>
+  <button id="signout" class="quiet" hidden>Sign out</button>
+</header>
+<main id="gate">
+  <p id="gate-msg">Sign in to see your internships and applications.</p>
+  <button id="signin">Sign in</button>
+</main>
+<main id="app" hidden>
+  <section id="funnel" aria-label="Application status counts"></section>
+  <p id="stats"></p>
+  <nav>
+    <button data-tab="applications" aria-pressed="true">Applications</button>
+    <button data-tab="postings" aria-pressed="false">Internships</button>
+  </nav>
+  <div class="filters">
+    <input id="q" type="search" placeholder="Search company, role or location" aria-label="Search">
+    <select id="status" aria-label="Status"></select>
+    <select id="category" aria-label="Category">
+      <option value="relevant">AI/ML and SWE</option><option>AI/ML</option><option>SWE</option>
+      <option>Other</option><option value="">All roles</option>
+    </select>
+    <label id="fresh-wrap"><input id="fresh" type="checkbox"> New in 24 hours</label>
+    <span id="count" role="status"></span>
+  </div>
+  <div class="scroll"><table><thead id="head"></thead><tbody id="rows"></tbody></table></div>
+  <button id="more" class="quiet" hidden>Show more</button>
+</main>
+<p id="error" role="alert" hidden></p>
+</body>
+</html>

@@ -1,0 +1,341 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Internship tracker - applications, email reader, digest, alarms, API and dashboard
+
+# The collector Lambda, its 6-hour schedule and the postings table were built by hand first
+# (see the JSON files in this folder); this stack refers to them by name.
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Default: ""
+    Description: Receives failure alarms and the daily digest. AWS emails a confirmation link first.
+  EmailReader:
+    Type: String
+    Default: DISABLED
+    AllowedValues: [ENABLED, DISABLED]
+    Description: Turn on after the mailbox credential is stored in Parameter Store.
+  CollectorFunction: {Type: String, Default: internship-tracker}
+  PostingsTable: {Type: String, Default: internship-postings}
+  MailParam: {Type: String, Default: /internship-tracker/mailbox}
+  TimeZone: {Type: String, Default: America/Los_Angeles}
+
+Conditions:
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, ""]]
+
+Resources:
+  # ------------------------------------------------------------------- data
+  ApplicationsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: internship-applications
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: id, AttributeType: S}]
+      KeySchema: [{AttributeName: id, KeyType: HASH}]
+      TimeToLiveSpecification: {AttributeName: expires_at, Enabled: true}
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+
+  # ---------------------------------------------------------- notifications
+  Topic:
+    Type: AWS::SNS::Topic
+    Properties: {TopicName: internship-tracker-alerts}
+  TopicSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties: {TopicArn: !Ref Topic, Protocol: email, Endpoint: !Ref AlertEmail}
+
+  # ------------------------------------------- API Lambda (one role per job)
+  ApiRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: &LambdaTrust
+        Version: "2012-10-17"
+        Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: sts:AssumeRole}]
+      ManagedPolicyArns: &Logs [arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]
+      Policies:
+        - PolicyName: tables
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - {Effect: Allow, Action: dynamodb:Scan, Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PostingsTable}"}
+              - {Effect: Allow, Action: [dynamodb:Scan, dynamodb:PutItem], Resource: !GetAtt ApplicationsTable.Arn}
+  ApiFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: internship-tracker-api
+      Runtime: python3.13
+      Handler: tracker.api_handler.handler
+      Code: ../build
+      Role: !GetAtt ApiRole.Arn
+      Timeout: 25
+      MemorySize: 1024
+      Environment: {Variables: {TABLE_NAME: !Ref PostingsTable, APPLICATIONS_TABLE: !Ref ApplicationsTable}}
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: /aws/lambda/internship-tracker-api, RetentionInDays: 30}
+
+  # ----------------------------------------------------------- email reader
+  EmailRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: *LambdaTrust
+      ManagedPolicyArns: *Logs
+      Policies:
+        - PolicyName: mailbox-and-table
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - {Effect: Allow, Action: ssm:GetParameter, Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${MailParam}"}
+              - {Effect: Allow, Action: [dynamodb:Scan, dynamodb:PutItem], Resource: !GetAtt ApplicationsTable.Arn}
+  EmailFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: internship-tracker-email
+      Runtime: python3.13
+      Handler: tracker.email_handler.handler
+      Code: ../build
+      Role: !GetAtt EmailRole.Arn
+      Timeout: 900
+      MemorySize: 512
+      Environment: {Variables: {APPLICATIONS_TABLE: !Ref ApplicationsTable, MAIL_PARAM: !Ref MailParam}}
+  EmailLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: /aws/lambda/internship-tracker-email, RetentionInDays: 30}
+
+  # ----------------------------------------------------------------- digest
+  DigestRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: *LambdaTrust
+      ManagedPolicyArns: *Logs
+      Policies:
+        - PolicyName: read-and-publish
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - {Effect: Allow, Action: dynamodb:Scan, Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${PostingsTable}"}
+              - {Effect: Allow, Action: sns:Publish, Resource: !Ref Topic}
+  DigestFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: internship-tracker-digest
+      Runtime: python3.13
+      Handler: tracker.digest_handler.handler
+      Code: ../build
+      Role: !GetAtt DigestRole.Arn
+      Timeout: 60
+      MemorySize: 512
+      Environment: {Variables: {TABLE_NAME: !Ref PostingsTable, TOPIC_ARN: !Ref Topic}}
+  DigestLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: /aws/lambda/internship-tracker-digest, RetentionInDays: 30}
+
+  # -------------------------------------------------------- daily schedules
+  ScheduleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: scheduler.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition: {StringEquals: {aws:SourceAccount: !Ref AWS::AccountId}}
+      Policies:
+        - PolicyName: invoke
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement: [{Effect: Allow, Action: lambda:InvokeFunction, Resource: [!GetAtt EmailFunction.Arn, !GetAtt DigestFunction.Arn]}]
+  EmailSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: internship-tracker-email-daily
+      ScheduleExpression: cron(0 7 * * ? *)
+      ScheduleExpressionTimezone: !Ref TimeZone
+      State: !Ref EmailReader
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target: {Arn: !GetAtt EmailFunction.Arn, RoleArn: !GetAtt ScheduleRole.Arn, Input: "{}"}
+  DigestSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: internship-tracker-digest-daily
+      ScheduleExpression: cron(0 8 * * ? *)
+      ScheduleExpressionTimezone: !Ref TimeZone
+      FlexibleTimeWindow: {Mode: "OFF"}
+      Target: {Arn: !GetAtt DigestFunction.Arn, RoleArn: !GetAtt ScheduleRole.Arn, Input: "{}"}
+
+  # ----------------------------------------------------------------- alarms
+  CollectorErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties: &ErrorAlarm
+      AlarmDescription: The internship collector crashed or timed out.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: !Ref CollectorFunction}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Topic]
+  EmailErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      <<: *ErrorAlarm
+      AlarmDescription: The daily email reader failed.
+      Dimensions: [{Name: FunctionName, Value: !Ref EmailFunction}]
+  DigestErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      <<: *ErrorAlarm
+      AlarmDescription: The daily digest failed.
+      Dimensions: [{Name: FunctionName, Value: !Ref DigestFunction}]
+  CollectorSilent:      # an error alarm can't notice a job that never starts
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      <<: *ErrorAlarm
+      AlarmDescription: The collector has not run in 12 hours.
+      MetricName: Invocations
+      Period: 43200
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+
+  # ---------------------------------------------------------------- sign-in
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: internship-tracker
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      AdminCreateUserConfig: {AllowAdminCreateUserOnly: true}     # nobody can sign themselves up
+      Policies: {PasswordPolicy: {MinimumLength: 12, RequireLowercase: true, RequireUppercase: true, RequireNumbers: true, RequireSymbols: false}}
+      AccountRecoverySetting: {RecoveryMechanisms: [{Name: verified_email, Priority: 1}]}
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties: {UserPoolId: !Ref UserPool, Domain: !Sub "internship-tracker-${AWS::AccountId}"}
+  WebClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: dashboard
+      GenerateSecret: false             # browsers can't keep a secret; PKCE is used instead
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email]
+      SupportedIdentityProviders: [COGNITO]
+      CallbackURLs: [!Sub "https://${Distribution.DomainName}/"]
+      LogoutURLs: [!Sub "https://${Distribution.DomainName}/"]
+      PreventUserExistenceErrors: ENABLED
+      AccessTokenValidity: 12
+      TokenValidityUnits: {AccessToken: hours}
+
+  # -------------------------------------------------------------------- API
+  Api:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: internship-tracker
+      ProtocolType: HTTP
+      CorsConfiguration:
+        AllowOrigins: [!Sub "https://${Distribution.DomainName}"]
+        AllowMethods: [GET, POST]
+        AllowHeaders: [authorization, content-type]
+        MaxAge: 3600
+  ApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref Api
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings: {ThrottlingRateLimit: 10, ThrottlingBurstLimit: 20}
+  Authorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref Api
+      Name: cognito
+      AuthorizerType: JWT
+      IdentitySource: [$request.header.Authorization]
+      JwtConfiguration:
+        Issuer: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}"
+        Audience: [!Ref WebClient]
+  Integration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties: {ApiId: !Ref Api, IntegrationType: AWS_PROXY, IntegrationUri: !GetAtt ApiFunction.Arn, PayloadFormatVersion: "2.0"}
+  GetPostings:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: {ApiId: !Ref Api, RouteKey: GET /postings, AuthorizationType: JWT, AuthorizerId: !Ref Authorizer, Target: !Sub "integrations/${Integration}"}
+  GetApplications:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: {ApiId: !Ref Api, RouteKey: GET /applications, AuthorizationType: JWT, AuthorizerId: !Ref Authorizer, Target: !Sub "integrations/${Integration}"}
+  PostApplications:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: {ApiId: !Ref Api, RouteKey: POST /applications, AuthorizationType: JWT, AuthorizerId: !Ref Authorizer, Target: !Sub "integrations/${Integration}"}
+  ApiInvoke:            # resource-based policy: API Gateway doesn't assume a role, the Lambda lets it in
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ApiFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*"
+
+  # -------------------------------------------------------------- dashboard
+  SiteBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+  SiteAccess:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig: {Name: internship-tracker-site, OriginAccessControlOriginType: s3, SigningBehavior: always, SigningProtocol: sigv4}
+  SiteBucketPolicy:     # only this CloudFront distribution can read the bucket
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SiteBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: cloudfront.amazonaws.com}
+            Action: s3:GetObject
+            Resource: !Sub "${SiteBucket.Arn}/*"
+            Condition: {StringEquals: {AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}"}}
+  SiteHeaders:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: internship-tracker-site
+        SecurityHeadersConfig:
+          ContentSecurityPolicy:
+            Override: true
+            ContentSecurityPolicy: !Sub "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https://*.execute-api.${AWS::Region}.amazonaws.com https://internship-tracker-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+          ContentTypeOptions: {Override: true}
+          ReferrerPolicy: {Override: true, ReferrerPolicy: no-referrer}
+          StrictTransportSecurity: {Override: true, AccessControlMaxAgeSec: 31536000}
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: internship-tracker dashboard
+        DefaultRootObject: index.html
+        HttpVersion: http2and3
+        PriceClass: PriceClass_100
+        Origins:
+          - {Id: site, DomainName: !GetAtt SiteBucket.RegionalDomainName, OriginAccessControlId: !Ref SiteAccess, S3OriginConfig: {OriginAccessIdentity: ""}}
+        DefaultCacheBehavior:
+          TargetOriginId: site
+          ViewerProtocolPolicy: redirect-to-https
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6      # AWS managed: CachingOptimized
+          ResponseHeadersPolicyId: !Ref SiteHeaders
+          Compress: true
+
+Outputs:
+  DashboardUrl: {Value: !Sub "https://${Distribution.DomainName}/"}
+  DistributionId: {Value: !Ref Distribution}
+  SiteBucket: {Value: !Ref SiteBucket}
+  ApiUrl: {Value: !GetAtt Api.ApiEndpoint}
+  AuthUrl: {Value: !Sub "https://internship-tracker-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com"}
+  ClientId: {Value: !Ref WebClient}
+  UserPoolId: {Value: !Ref UserPool}
+  TopicArn: {Value: !Ref Topic}

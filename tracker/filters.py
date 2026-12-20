@@ -19,11 +19,18 @@ _PHD = re.compile(r"\b(phd|doctoral)\b", re.I)
 _UNDERGRAD = re.compile(r"\b(bs|ba|bachelors?|bachelor's|undergrad|undergraduate)\b|\bb\.s\.", re.I)
 
 CALIFORNIA_HINTS = (
-    "california", ", ca", " ca,", "san francisco", "sf bay", "bay area", "los angeles",
+    "california", "san francisco", "sf bay", "bay area", "los angeles",
     "san jose", "palo alto", "mountain view", "menlo park", "sunnyvale", "santa clara",
     "san mateo", "redwood city", "irvine", "san diego", "oakland", "foothill ranch",
     "costa mesa", "santa monica", "cupertino", "south san francisco",
 )
+
+_CA_STATE = re.compile(r"\bca\b")    # whole word, so "Canada" doesn't count as California
+# "CA" is also Canada's country code, hence the provinces.
+_NON_US = re.compile(r"\b(canada|ontario|quebec|british columbia|alberta|on|bc|qc|ab|ireland|united kingdom|uk|"
+                     r"england|germany|france|spain|portugal|netherlands|poland|romania|serbia|sweden|denmark|"
+                     r"switzerland|israel|india|singapore|japan|korea|china|taiwan|australia|brazil|mexico|"
+                     r"colombia|argentina|philippines|emea|apac|latam|europe)\b")
 
 
 def is_internship(p: Posting, include_phd: bool = False) -> bool:
@@ -46,14 +53,16 @@ def matches_location(p: Posting, terms: list[str]) -> bool:
     """
     if not terms:
         return True
-    loc = f" {p.location.lower()} "
-    if "remote" in loc:
-        return True
-    for t in terms:
-        t = t.lower().strip()
-        if t in ("california", "ca"):
-            if any(h in loc for h in CALIFORNIA_HINTS):
-                return True
-        elif t in loc:
+    # Check each place separately: "San Francisco, CA; Toronto, Canada" is one posting, two places.
+    for place in re.split(r"[;|\u2022]", p.location.lower()):
+        if "remote" in place and not _NON_US.search(place):
             return True
+        for t in terms:
+            t = t.lower().strip()
+            if t in ("california", "ca"):
+                if any(h in place for h in CALIFORNIA_HINTS) or (
+                        _CA_STATE.search(place) and not _NON_US.search(place)):
+                    return True
+            elif t in place:
+                return True
     return False

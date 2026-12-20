@@ -6,3 +6,4 @@ __pycache__/
 .env
 response.json
 function.zip
+build/
