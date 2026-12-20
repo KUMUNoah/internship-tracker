@@ -1,0 +1,9 @@
+{
+  "Arn": "arn:aws:lambda:us-west-2:463363156626:function:internship-tracker",
+  "RoleArn": "arn:aws:iam::463363156626:role/internship-tracker-scheduler",
+  "Input": "{\"locations\": [\"california\"]}",
+  "RetryPolicy": {
+    "MaximumRetryAttempts": 2,
+    "MaximumEventAgeInSeconds": 3600
+  }
+}
