@@ -10,6 +10,9 @@ EventBridge (daily) -> email Lambda -> DynamoDB applications ---+-> API Lambda <
 CloudWatch alarms -> SNS email when a job fails or stops running
 ```
 
+**Status:** the collector, its 6-hour schedule and the postings table are deployed. The email reader,
+digest, alarms, API and dashboard are written and tested but not deployed yet.
+
 ## Deploy
 
 ```bash
